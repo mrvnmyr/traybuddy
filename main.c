@@ -1,10 +1,18 @@
 #include <gtk/gtk.h>
 #include <gio/gio.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <string.h>
 
 static GtkStatusIcon *tray_icon = NULL;
+
+/* menu.sh monitors */
 static GFileMonitor *menu_monitor_file = NULL;
 static GFileMonitor *menu_monitor_dir  = NULL;
+
+/* icon.png monitors */
+static GFileMonitor *icon_monitor_file = NULL;
+static GFileMonitor *icon_monitor_dir  = NULL;
+
 static gchar       **menu_items = NULL; /* NULL-terminated */
 static gchar        *menu_path = NULL;
 static gchar        *icon_path = NULL;
@@ -21,16 +29,40 @@ static void tb_free_menu_items(void) {
   }
 }
 
+static void tb_load_icon(void) {
+  if (!tray_icon) return;
+
+  if (g_file_test(icon_path, G_FILE_TEST_EXISTS)) {
+    GError *err = NULL;
+    GdkPixbuf *pb = gdk_pixbuf_new_from_file(icon_path, &err);
+    if (!pb) {
+      g_warning("Icon load failed from %s: %s; falling back to name.",
+                icon_path, err ? err->message : "unknown error");
+      g_clear_error(&err);
+      gtk_status_icon_set_from_icon_name(tray_icon, "application-default-icon");
+    } else {
+      gtk_status_icon_set_from_pixbuf(tray_icon, pb);
+      g_object_unref(pb);
+      g_message("Icon loaded from %s", icon_path);
+    }
+  } else {
+    g_message("Icon file %s not found; using fallback name.", icon_path);
+    gtk_status_icon_set_from_icon_name(tray_icon, "application-default-icon");
+  }
+  gtk_status_icon_set_visible(tray_icon, TRUE);
+  gtk_status_icon_set_tooltip_text(tray_icon, "traybuddy");
+}
+
 static void tb_reinit_menu(void) {
+  g_message("Reinitializing menu from %s", menu_path);
   tb_free_menu_items();
 
   if (!g_file_test(menu_path, G_FILE_TEST_EXISTS)) {
-    g_message("menu.sh not found, context menu will only show Quit");
+    g_message("menu.sh not found; menu will only show Quit.");
     return;
   }
 
   gchar *stdout_str = NULL;
-  gsize  stdout_len = 0;
   GError *err = NULL;
 
   /* Prefer executing directly if executable; otherwise run via /bin/sh */
@@ -38,6 +70,10 @@ static void tb_reinit_menu(void) {
   gchar *argv_exec[] = { (gchar*)menu_path, "-l", NULL };
   gchar *argv_sh[]   = { "/bin/sh", (gchar*)menu_path, "-l", NULL };
   gchar **argv = is_exec ? argv_exec : argv_sh;
+
+  g_message("Running: %s -l (exec=%s)",
+            is_exec ? menu_path : "/bin/sh ... menu.sh",
+            is_exec ? "true" : "false");
 
   if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
                     NULL, NULL, &stdout_str, NULL, NULL, &err)) {
@@ -55,21 +91,31 @@ static void tb_reinit_menu(void) {
       gchar *s = g_strdup(*p);
       if (!s) continue;
       g_strstrip(s);
-      if (*s != '\0') g_ptr_array_add(arr, s);
-      else g_free(s);
+      if (*s != '\0') {
+        g_ptr_array_add(arr, s);
+      } else {
+        g_free(s);
+      }
     }
     g_strfreev(lines);
   }
   g_clear_pointer(&stdout_str, g_free);
 
   g_ptr_array_sort(arr, (GCompareFunc)g_strcmp0);
-  /* Transfer to NULL-terminated string vector */
   g_ptr_array_add(arr, NULL);
   menu_items = (gchar**)g_ptr_array_free(arr, FALSE);
+
+  guint count = 0;
+  if (menu_items) {
+    for (gchar **p = menu_items; *p; ++p) count++;
+  }
+  g_message("Menu ready with %u item(s).", count);
 }
 
 static void tb_run_action(const gchar *label) {
   if (!label || !*label) return;
+
+  g_message("Executing action via menu.sh: '%s'", label);
 
   if (!g_file_test(menu_path, G_FILE_TEST_EXISTS)) {
     g_message("menu.sh not found; ignoring action: %s", label);
@@ -97,25 +143,29 @@ static void tb_run_action(const gchar *label) {
 }
 
 static void on_menu_item_activate(GtkMenuItem *mi, gpointer user_data) {
+  (void)mi;
   const gchar *label = (const gchar*)user_data;
   tb_run_action(label);
 }
 
 static void tb_popup_menu(GtkStatusIcon *status_icon,
                           guint button, guint activate_time, gpointer user_data) {
+  (void)user_data;
   GtkWidget *menu = gtk_menu_new();
+
+  g_message("Building context menu for popup.");
 
   /* Build items from cached list */
   guint count = 0;
   if (menu_items) {
     for (gchar **p = menu_items; *p; ++p) {
       GtkWidget *item = gtk_menu_item_new_with_label(*p);
-      g_signal_connect(item, "activate",
-                       G_CALLBACK(on_menu_item_activate), g_strdup(*p));
-      /* Ensure the duplicated label is freed when the handler is disconnected */
-      g_object_set_data_full(G_OBJECT(item), "label",
-                             g_object_get_data(G_OBJECT(item), "label"), g_free);
+      /* Ensure duplicated label is freed when signal handler is disconnected */
+      g_signal_connect_data(item, "activate",
+                            G_CALLBACK(on_menu_item_activate),
+                            g_strdup(*p), (GClosureNotify)g_free, 0);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+      g_message("  + item: %s", *p);
       count++;
     }
   }
@@ -123,11 +173,13 @@ static void tb_popup_menu(GtkStatusIcon *status_icon,
   if (count > 0) {
     GtkWidget *sep = gtk_separator_menu_item_new();
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+    g_message("  + separator (since %u item(s) above Quit)", count);
   }
 
   GtkWidget *quit = gtk_menu_item_new_with_label("Quit");
   g_signal_connect_swapped(quit, "activate", G_CALLBACK(gtk_main_quit), NULL);
   gtk_menu_shell_append(GTK_MENU_SHELL(menu), quit);
+  g_message("  + item: Quit");
 
   gtk_widget_show_all(menu);
   gtk_menu_popup(GTK_MENU(menu), NULL, NULL,
@@ -136,25 +188,16 @@ static void tb_popup_menu(GtkStatusIcon *status_icon,
 }
 
 static void on_tray_activate(GtkStatusIcon *status_icon, gpointer user_data) {
-  /* Left-click intentionally does nothing. */
   (void)status_icon; (void)user_data;
+  g_message("Tray icon activated (left click) -> no action.");
 }
 
-static void tb_load_icon(void) {
-  if (g_file_test(icon_path, G_FILE_TEST_EXISTS)) {
-    gtk_status_icon_set_from_file(tray_icon, icon_path);
-  } else {
-    /* Fallback so the icon still appears if the file is missing */
-    gtk_status_icon_set_from_icon_name(tray_icon, "application-default-icon");
-  }
-  gtk_status_icon_set_visible(tray_icon, TRUE);
-  gtk_status_icon_set_tooltip_text(tray_icon, "traybuddy");
-}
-
+/* menu.sh change handlers */
 static void on_menu_file_changed(GFileMonitor *monitor, GFile *file,
                                  GFile *other_file, GFileMonitorEvent etype,
                                  gpointer user_data) {
   (void)monitor; (void)file; (void)other_file; (void)etype; (void)user_data;
+  g_message("Detected change in %s; reloading menu.", menu_path);
   tb_reinit_menu();
 }
 
@@ -165,38 +208,98 @@ static void on_menu_dir_changed(GFileMonitor *monitor, GFile *file,
   if (!file) return;
   gchar *basename = g_file_get_basename(file);
   if (basename && g_strcmp0(basename, "menu.sh") == 0) {
+    g_message("Detected change in directory for menu.sh; reloading menu.");
     tb_reinit_menu();
   }
   g_free(basename);
 }
 
-static void tb_setup_monitors(void) {
+/* icon.png change handlers */
+static void on_icon_file_changed(GFileMonitor *monitor, GFile *file,
+                                 GFile *other_file, GFileMonitorEvent etype,
+                                 gpointer user_data) {
+  (void)monitor; (void)file; (void)other_file; (void)etype; (void)user_data;
+  g_message("Detected change in %s; reloading icon.", icon_path);
+  tb_load_icon();
+}
+
+static void on_icon_dir_changed(GFileMonitor *monitor, GFile *file,
+                                GFile *other_file, GFileMonitorEvent etype,
+                                gpointer user_data) {
+  (void)monitor; (void)other_file; (void)etype; (void)user_data;
+  if (!file) return;
+  gchar *basename = g_file_get_basename(file);
+  if (basename && g_strcmp0(basename, "icon.png") == 0) {
+    g_message("Detected change in directory for icon.png; reloading icon.");
+    tb_load_icon();
+  }
+  g_free(basename);
+}
+
+static void tb_setup_menu_monitors(void) {
   GError *err = NULL;
 
-  /* Try to monitor the file directly (works even if it doesn't exist on many backends) */
+  /* File monitor */
   GFile *mf = g_file_new_for_path(menu_path);
   menu_monitor_file = g_file_monitor_file(mf, G_FILE_MONITOR_NONE, NULL, &err);
   if (menu_monitor_file) {
     g_signal_connect(menu_monitor_file, "changed",
                      G_CALLBACK(on_menu_file_changed), NULL);
+    g_message("menu.sh file monitor attached to %s", menu_path);
   } else {
+    g_warning("menu.sh file monitor failed: %s", err ? err->message : "unknown");
     g_clear_error(&err);
   }
   g_object_unref(mf);
 
-  /* Also monitor the parent directory to catch create/rename on all platforms */
-  GFile *md = g_file_new_for_path(g_path_get_dirname(menu_path));
+  /* Directory monitor */
+  char *mdir = g_path_get_dirname(menu_path);
+  GFile *md = g_file_new_for_path(mdir);
   menu_monitor_dir = g_file_monitor_directory(md, G_FILE_MONITOR_NONE, NULL, &err);
   if (menu_monitor_dir) {
     g_signal_connect(menu_monitor_dir, "changed",
                      G_CALLBACK(on_menu_dir_changed), NULL);
+    g_message("menu.sh directory monitor attached to %s", mdir);
   } else {
-    if (err) {
-      g_warning("Directory monitor failed: %s", err->message);
-      g_clear_error(&err);
-    }
+    g_warning("menu.sh directory monitor failed: %s",
+              err ? err->message : "unknown");
+    g_clear_error(&err);
   }
   g_object_unref(md);
+  g_free(mdir);
+}
+
+static void tb_setup_icon_monitors(void) {
+  GError *err = NULL;
+
+  /* File monitor */
+  GFile *ifile = g_file_new_for_path(icon_path);
+  icon_monitor_file = g_file_monitor_file(ifile, G_FILE_MONITOR_NONE, NULL, &err);
+  if (icon_monitor_file) {
+    g_signal_connect(icon_monitor_file, "changed",
+                     G_CALLBACK(on_icon_file_changed), NULL);
+    g_message("icon.png file monitor attached to %s", icon_path);
+  } else {
+    g_warning("icon.png file monitor failed: %s", err ? err->message : "unknown");
+    g_clear_error(&err);
+  }
+  g_object_unref(ifile);
+
+  /* Directory monitor */
+  char *idir = g_path_get_dirname(icon_path);
+  GFile *id = g_file_new_for_path(idir);
+  icon_monitor_dir = g_file_monitor_directory(id, G_FILE_MONITOR_NONE, NULL, &err);
+  if (icon_monitor_dir) {
+    g_signal_connect(icon_monitor_dir, "changed",
+                     G_CALLBACK(on_icon_dir_changed), NULL);
+    g_message("icon.png directory monitor attached to %s", idir);
+  } else {
+    g_warning("icon.png directory monitor failed: %s",
+              err ? err->message : "unknown");
+    g_clear_error(&err);
+  }
+  g_object_unref(id);
+  g_free(idir);
 }
 
 int main(int argc, char **argv) {
@@ -204,6 +307,10 @@ int main(int argc, char **argv) {
 
   menu_path = tb_build_path("menu.sh");
   icon_path = tb_build_path("icon.png");
+
+  g_message("Starting traybuddy.");
+  g_message("Using menu path: %s", menu_path);
+  g_message("Using icon path: %s", icon_path);
 
   tray_icon = gtk_status_icon_new();
   tb_load_icon();
@@ -214,13 +321,16 @@ int main(int argc, char **argv) {
   /* Initial menu init on startup */
   tb_reinit_menu();
 
-  /* Watch menu.sh for changes and reinit when it changes */
-  tb_setup_monitors();
+  /* Watch menu.sh and icon.png for changes */
+  tb_setup_menu_monitors();
+  tb_setup_icon_monitors();
 
   gtk_main();
 
   if (menu_monitor_file) g_object_unref(menu_monitor_file);
   if (menu_monitor_dir)  g_object_unref(menu_monitor_dir);
+  if (icon_monitor_file) g_object_unref(icon_monitor_file);
+  if (icon_monitor_dir)  g_object_unref(icon_monitor_dir);
   tb_free_menu_items();
   g_clear_pointer(&menu_path, g_free);
   g_clear_pointer(&icon_path, g_free);

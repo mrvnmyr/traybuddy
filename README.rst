@@ -8,7 +8,9 @@ Features
 --------
 - Uses Meson build system.
 - No subdirectories; single-file C program.
-- Loads tray icon from ``$HOME/.config/traybuddy/icon.png`` at runtime.
+- Loads tray icon from ``$HOME/.config/traybuddy/icon.png`` at runtime and
+  **watches it for changes**, reloading the icon automatically when it
+  changes.
 - Left click does nothing.
 - Right click opens a menu:
   - Items are read from ``menu.sh -l`` (one item per line), sorted
@@ -17,6 +19,8 @@ Features
 - Watches ``menu.sh`` for changes and reinitializes the menu automatically.
 - Clicking an item runs ``menu.sh <item>`` (via ``/bin/sh`` if not
   executable). The app still runs if ``menu.sh`` doesn't exist.
+- Extra debug logs added to verify icon reloads, menu rebuilds, and action
+  execution.
 
 Requirements
 ------------
@@ -34,7 +38,7 @@ Build & Run
 
 Runtime Files
 -------------
-- Icon: ``$HOME/.config/traybuddy/icon.png``
+- Icon: ``$HOME/.config/traybuddy/icon.png`` (hot-reloaded when changed)
 - Menu script: ``$HOME/.config/traybuddy/menu.sh``
 
   *When present*, the program executes ``menu.sh -l`` to list items (one per
