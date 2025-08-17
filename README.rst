@@ -7,11 +7,9 @@ defined at runtime by ``$HOME/.config/traybuddy/menu.sh``.
 Features
 --------
 - Uses Meson build system.
-- No subdirectories; single-file C program.
 - Loads tray icon from ``$HOME/.config/traybuddy/icon.png`` at runtime and
   **watches it for changes**, reloading the icon automatically when it
   changes.
-- Left click does nothing.
 - Right click opens a menu:
   - Items are read from ``menu.sh -l`` (one item per line), sorted
     alphabetically, followed by a separator (only if there are items) and a
@@ -57,9 +55,3 @@ Runtime Files
        bsd) notify-send "bsd clicked" ;;
        csd) notify-send "csd clicked" ;;
      esac
-
-Notes
------
-``GtkStatusIcon`` is deprecated but remains the simplest cross-desktop way
-to show a tray icon with GTK 3. Newer approaches (e.g. AppIndicator) are
-possible but would add dependencies.
