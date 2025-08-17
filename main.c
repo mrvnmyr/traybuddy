@@ -43,18 +43,26 @@ static void tb_load_icon(void) {
       g_warning("Icon load failed from %s: %s; falling back to name.",
                 icon_path, err ? err->message : "unknown error");
       g_clear_error(&err);
+      G_GNUC_BEGIN_IGNORE_DEPRECATIONS
       gtk_status_icon_set_from_icon_name(tray_icon, "application-default-icon");
+      G_GNUC_END_IGNORE_DEPRECATIONS
     } else {
+      G_GNUC_BEGIN_IGNORE_DEPRECATIONS
       gtk_status_icon_set_from_pixbuf(tray_icon, pb);
+      G_GNUC_END_IGNORE_DEPRECATIONS
       g_object_unref(pb);
       TB_DEBUG("Icon loaded from %s", icon_path);
     }
   } else {
     TB_DEBUG("Icon file %s not found; using fallback name.", icon_path);
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     gtk_status_icon_set_from_icon_name(tray_icon, "application-default-icon");
+    G_GNUC_END_IGNORE_DEPRECATIONS
   }
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   gtk_status_icon_set_visible(tray_icon, TRUE);
   gtk_status_icon_set_tooltip_text(tray_icon, "traybuddy");
+  G_GNUC_END_IGNORE_DEPRECATIONS
 }
 
 static void tb_reinit_menu(void) {
@@ -157,12 +165,19 @@ static void on_menu_item_activate(GtkMenuItem *mi, gpointer user_data) {
   tb_run_action(label);
 }
 
+/* Proper GClosureNotify to free duplicated labels (avoids cast warning) */
+static void tb_gclosure_free_str(gpointer data, GClosure *closure) {
+  (void)closure;
+  g_free(data);
+}
+
 static void tb_popup_menu(GtkStatusIcon *status_icon,
                           guint button, guint activate_time, gpointer user_data) {
-  (void)user_data;
+  (void)user_data; (void)status_icon; (void)activate_time; (void)button;
   GtkWidget *menu = gtk_menu_new();
 
-  TB_DEBUG("Building context menu for popup.");
+  TB_DEBUG("Building context menu for popup (button=%u, time=%u).",
+           (unsigned)button, (unsigned)activate_time);
 
   /* Build items from cached list */
   guint count = 0;
@@ -172,7 +187,7 @@ static void tb_popup_menu(GtkStatusIcon *status_icon,
       /* Ensure duplicated label is freed when signal handler is disconnected */
       g_signal_connect_data(item, "activate",
                             G_CALLBACK(on_menu_item_activate),
-                            g_strdup(*p), (GClosureNotify)g_free, 0);
+                            g_strdup(*p), tb_gclosure_free_str, 0);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
       TB_DEBUG("  + item: %s", *p);
       count++;
@@ -191,9 +206,9 @@ static void tb_popup_menu(GtkStatusIcon *status_icon,
   TB_DEBUG("  + item: Quit");
 
   gtk_widget_show_all(menu);
-  gtk_menu_popup(GTK_MENU(menu), NULL, NULL,
-                 (GtkMenuPositionFunc)gtk_status_icon_position_menu,
-                 status_icon, button, activate_time);
+  /* Use non-deprecated popup API */
+  gtk_menu_popup_at_pointer(GTK_MENU(menu), NULL);
+  TB_DEBUG("Context menu popped up at pointer.");
 }
 
 static void on_tray_activate(GtkStatusIcon *status_icon, gpointer user_data) {
@@ -337,7 +352,11 @@ int main(int argc, char **argv) {
   TB_DEBUG("Using menu path: %s", menu_path);
   TB_DEBUG("Using icon path: %s", icon_path);
 
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
   tray_icon = gtk_status_icon_new();
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  TB_DEBUG("Tray status icon created.");
+
   tb_load_icon();
 
   g_signal_connect(tray_icon, "popup-menu", G_CALLBACK(tb_popup_menu), NULL);
